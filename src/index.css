@@ -1,0 +1,191 @@
+@import "tailwindcss";
+
+@theme {
+  --color-void: #060708;
+  --color-rack: #101317;
+  --color-plate: #171b21;
+  --color-engrave: #262c34;
+  --color-chalk: #f5f7f8;
+  --color-screen: #94a0ad;
+  --color-signal: #19e0d5;
+  --color-clip: #ff7a1a;
+
+  --font-display: "Barlow Condensed", "Oswald", "Arial Narrow", sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --text-xs: 0.6875rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.875rem;
+  --text-3xl: 2.5rem;
+  --text-4xl: 3.3125rem;
+  --text-5xl: 4.4375rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    background: var(--color-void);
+  }
+  body {
+    margin: 0;
+    background: var(--color-void);
+    color: var(--color-chalk);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: none;
+  }
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-signal) 35%, transparent);
+    color: #fff;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  input,
+  textarea,
+  button,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+  input[type="date"],
+  input[type="time"],
+  input[type="datetime-local"] {
+    color-scheme: dark;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b0d10;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #262c34;
+    border-radius: 999px;
+    border: 3px solid #0b0d10;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #38404b;
+  }
+}
+
+@utility scre {
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-screen);
+}
+
+@utility display {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-style: italic;
+  line-height: 0.9;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+@utility tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@utility rack {
+  background:
+    linear-gradient(180deg, #14181e 0%, #101317 42%, #0d1014 100%);
+  border: 1px solid var(--color-engrave);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.045),
+    0 18px 40px -28px #000;
+}
+
+@utility screwdot {
+  background: radial-gradient(circle at 35% 35%, #3b434e 0%, #1a1f26 60%, #0c0f13 100%);
+  box-shadow: inset 0 0 0 1px #0a0d10;
+}
+
+@utility grain {
+  position: relative;
+}
+@utility grain-after {
+  content: "";
+}
+
+.grain-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.5;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+}
+
+.hairline {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #262c34 0 1px,
+    transparent 1px 6px
+  );
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.sheet-shadow {
+  box-shadow: 0 -30px 70px -20px #000, 0 0 0 1px #262c34;
+}
+
+input[type="range"] {
+  accent-color: var(--color-signal);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* `text-clip` : la couleur d'alerte (orange) doit l'emporter sur text-overflow */
+.text-clip {
+  color: var(--color-clip);
+}
+
+/* densité choisie dans Paramètres → Apparence */
+body[data-density="compact"] {
+  font-size: 0.875rem;
+}
+body[data-density="compact"] .rack {
+  padding-top: 0.65rem;
+  padding-bottom: 0.65rem;
+}
+
+/* animations réduites choisies dans Paramètres → Apparence */
+body[data-motion="reduce"] *,
+body[data-motion="reduce"] *::before,
+body[data-motion="reduce"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
