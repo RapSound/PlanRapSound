@@ -1,67 +1,286 @@
+name: Dézipper
 
-name: Extraction automatique du projet ZIP
+# Dépose un .zip à la racine de main : il est extrait à la racine, supprimé, puis commité.
+# Seul le GITHUB_TOKEN intégré est utilisé.
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - '*.zip'
+      - "*.zip"
+      - "*.ZIP"
+      - "*.Zip"
   workflow_dispatch:
+    inputs:
+      fichier:
+        description: "Nom d'un ZIP à la racine (vide = tous les ZIP en attente)"
+        required: false
+        type: string
 
 permissions:
-  contents: write
+  contents: write   # commit et push
+  pages: write      # relancer un build GitHub Pages (mode « branche »)
+  actions: write    # relancer le workflow de déploiement Pages (mode « Actions »)
+
+concurrency:
+  group: dezipper
+  cancel-in-progress: false
 
 jobs:
-  extract:
+  dezipper:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
-      - name: Checkout du dépôt
-        uses: actions/checkout@v4
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
 
-      - name: Extraction des archives ZIP
+      - name: Extraire, commiter et pousser
+        id: extraire
+        env:
+          FICHIER: ${{ inputs.fichier }}
         run: |
-          python - <<'PY'
-          import zipfile
+          cat > "$RUNNER_TEMP/dezipper.py" <<'PY'
+          import os, shutil, stat, subprocess, sys, zipfile
           from pathlib import Path
 
-          root = Path.cwd().resolve()
-          archives = list(root.glob("*.zip"))
+          MAX_FILE = 100 * 1024 * 1024      # limite GitHub par fichier
+          MAX_TOTAL = 1024 * 1024 * 1024    # garde-fou « zip bomb »
+          MAX_COUNT = 20000
+          SELF = ".github/workflows/dezipper.yml"
+          TEMP = Path(os.environ["RUNNER_TEMP"])
+          SKIPPED = TEMP / "workflows-ignores"
 
-          if not archives:
-              print("Aucune archive ZIP trouvée.")
-              exit(0)
+          class Refus(Exception):
+              pass
 
-          for archive in archives:
-              print(f"Extraction : {archive.name}")
+          def git(*args, check=True):
+              r = subprocess.run(["git", "-c", "core.quotepath=false", *args],
+                                 capture_output=True, text=True)
+              if check and r.returncode:
+                  raise RuntimeError(f"git {args[0]} : {r.stderr.strip()}")
+              return r
 
-              with zipfile.ZipFile(archive, "r") as z:
-                  for info in z.infolist():
-                      destination = (root / info.filename).resolve()
+          def esc(s):
+              return str(s).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-                      if destination != root and root not in destination.parents:
-                          raise Exception(f"Chemin interdit : {info.filename}")
+          def log(kind, msg):
+              print(f"::{kind}::{esc(msg)}", flush=True)
 
-                      if ".git" in Path(info.filename).parts:
-                          raise Exception("Archive contenant un dossier .git")
+          def summary(msg):
+              p = os.environ.get("GITHUB_STEP_SUMMARY")
+              if p:
+                  with open(p, "a", encoding="utf-8") as f:
+                      f.write(msg + "\n")
 
-                  z.extractall(root)
+          def candidates():
+              roots = [p for p in git("ls-files", "-z").stdout.split("\0")
+                       if p and "/" not in p and p.lower().endswith(".zip")]
+              wanted = os.environ.get("FICHIER", "").strip()
+              if wanted:
+                  if wanted not in roots:
+                      raise RuntimeError(f"ZIP introuvable à la racine : {wanted}")
+                  return [wanted]
+              # Seuls les ZIP déposés APRÈS l'installation du workflow sont traités :
+              # un ZIP déjà présent avant n'est jamais consommé par surprise.
+              added = git("log", "--diff-filter=A", "--format=%H", "--", SELF).stdout.split()
+              if not added:
+                  return []
+              order = git("log", "--reverse", "--format=", "--name-only",
+                          "--diff-filter=AMR", "--no-renames",
+                          f"{added[-1]}..HEAD").stdout.splitlines()
+              last = {name: i for i, name in enumerate(order) if name in roots}
+              return sorted(last, key=last.get)
 
-              archive.unlink()
-              print(f"Archive traitée : {archive.name}")
+          def decode(info):
+              name = info.filename
+              if not info.flag_bits & 0x800:      # macOS écrit de l'UTF-8 sans le signaler
+                  try:
+                      name = name.encode("cp437").decode("utf-8")
+                  except UnicodeError:
+                      pass
+              return name.replace("\\", "/")
 
-          print("Toutes les archives ont été extraites.")
+          def plan(zf, zip_name):
+              root = Path.cwd()
+              files, dirs, skipped, total = {}, set(), [], 0
+              for info in zf.infolist():
+                  raw = decode(info)
+                  parts = [p for p in raw.split("/") if p not in ("", ".")]
+                  if (raw.startswith("/") or ".." in parts
+                          or any(ord(c) < 32 for c in raw)
+                          or (parts and len(parts[0]) == 2 and parts[0][1] == ":")):
+                      raise Refus(f"chemin dangereux : {raw!r}")
+                  if not parts:
+                      continue
+                  low = [p.casefold().rstrip(". ") for p in parts]
+                  if ".git" in low or "git~1" in low:
+                      skipped.append((raw, "dossier .git protégé"))
+                      continue
+                  if low[0] == "__macosx" or low[-1] == ".ds_store":
+                      continue
+                  mode = info.external_attr >> 16
+                  if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
+                      raise Refus(f"lien symbolique ou fichier spécial interdit : {raw}")
+                  if info.flag_bits & 0x1:
+                      raise Refus("archive protégée par mot de passe")
+                  rel = "/".join(parts)
+                  cur = root
+                  for p in parts:
+                      cur = cur / p
+                      if cur.is_symlink():
+                          raise Refus(f"le chemin traverse un lien symbolique du dépôt : {rel}")
+                  if info.is_dir() or raw.endswith("/"):
+                      dirs.add(rel)
+                      continue
+                  if low[:2] == [".github", "workflows"]:
+                      skipped.append((rel, "workflow"))
+                      files.setdefault("\0" + rel, info)
+                      continue
+                  if rel == zip_name:
+                      raise Refus("l'archive contient un fichier portant son propre nom")
+                  if rel in files:
+                      raise Refus(f"entrée en double : {rel}")
+                  if info.file_size > MAX_FILE:
+                      raise Refus(f"fichier de plus de 100 Mio : {rel}")
+                  files[rel] = info
+                  total += info.file_size
+              if total > MAX_TOTAL or len(files) > MAX_COUNT:
+                  raise Refus("archive trop volumineuse (1 Gio ou 20 000 fichiers maximum)")
+              real = [r for r in files if not r.startswith("\0")]
+              parents = set(dirs)
+              for rel in real + list(dirs):
+                  parts = rel.split("/")
+                  parents.update("/".join(parts[:i]) for i in range(1, len(parts)))
+              for d in parents:
+                  if d in files or (root / d).is_file():
+                      raise Refus(f"conflit : « {d} » est un fichier mais devrait être un dossier")
+              for rel in real:
+                  if (root / rel).is_dir():
+                      raise Refus(f"conflit : « {rel} » est un dossier mais devrait être un fichier")
+              if not files:
+                  raise Refus("archive vide ou sans fichier exploitable")
+              return files, skipped
+
+          def process(zip_name):
+              if Path(zip_name).is_symlink():
+                  raise Refus("le ZIP est un lien symbolique")
+              # Copie hors dépôt : l'extraction ne peut pas écraser l'archive en cours de lecture
+              copy = TEMP / "archive.zip"
+              shutil.copyfile(zip_name, copy)
+              with zipfile.ZipFile(copy) as zf:
+                  bad = zf.testzip() if not any(i.flag_bits & 1 for i in zf.infolist()) else None
+                  if bad:
+                      raise Refus(f"archive corrompue : {bad}")
+                  files, skipped = plan(zf, zip_name)
+                  written = []
+                  for rel, info in files.items():
+                      if rel.startswith("\0"):        # workflow : jamais commité
+                          rel = rel[1:]
+                          current = Path(rel)
+                          data = zf.read(info)
+                          if current.is_file() and current.read_bytes() == data:
+                              continue
+                          out = SKIPPED / Path(zip_name).stem / rel
+                          out.parent.mkdir(parents=True, exist_ok=True)
+                          out.write_bytes(data)
+                          log("warning", f"{zip_name} : {rel} NON importé (le GITHUB_TOKEN ne peut pas "
+                                         "modifier les workflows). Copie dans l'artefact « workflows-ignores ».")
+                          summary(f"- ⚠️ `{rel}` non importé : à ajouter à la main")
+                          continue
+                      dest = Path(rel)
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with zf.open(info) as src, open(dest, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      if (info.external_attr >> 16) & 0o111:
+                          dest.chmod(dest.stat().st_mode | 0o111)
+                      written.append(rel)
+              for name, why in skipped:
+                  if why != "workflow":
+                      log("warning", f"{zip_name} : {name} ignoré ({why})")
+              # -f : importe aussi les fichiers couverts par .gitignore
+              for i in range(0, len(written), 200):
+                  git("--literal-pathspecs", "add", "-f", "--", *written[i:i + 200])
+              git("--literal-pathspecs", "rm", "-q", "-f", "--", zip_name)
+              git("commit", "-q", "-m", f"Import automatique de {zip_name}")
+              return len(written)
+
+          def restore():
+              git("reset", "-q", "--hard", "HEAD")
+              git("clean", "-q", "-fdx")
+
+          git("config", "user.name", "github-actions[bot]")
+          git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+
+          for attempt in range(1, 4):
+              shutil.rmtree(SKIPPED, ignore_errors=True)
+              failed, done = [], []
+              todo = candidates()
+              if not todo:
+                  log("notice", "Aucun ZIP à traiter.")
+              for z in todo:
+                  print(f"--- {z}", flush=True)
+                  try:
+                      n = process(z)
+                      done.append((z, n))
+                  except Exception as e:
+                      restore()
+                      failed.append(z)
+                      log("error", f"{z} non importé, ZIP conservé : {e}")
+                      summary(f"- ❌ `{z}` : {e}")
+              if not done:
+                  break
+              push = git("push", "origin", "HEAD:main", check=False)
+              if push.returncode == 0:
+                  for z, n in done:
+                      log("notice", f"{z} : {n} fichier(s) extrait(s) et poussé(s).")
+                      summary(f"- ✅ `{z}` : {n} fichier(s)")
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                      f.write("pousse=true\n")
+                  break
+              print(push.stderr)
+              if attempt == 3:
+                  log("error", "Push refusé 3 fois (protection de branche ou règle du dépôt ?). "
+                               "Rien n'a été modifié, les ZIP sont conservés.")
+                  sys.exit(1)
+              git("fetch", "-q", "origin", "main")
+              git("reset", "-q", "--hard", "origin/main")
+
+          sys.exit(1 if failed else 0)
           PY
+          python3 "$RUNNER_TEMP/dezipper.py"
 
-      - name: Commit et sauvegarde sur GitHub
+      - name: Conserver les workflows non importés
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: workflows-ignores
+          path: ${{ runner.temp }}/workflows-ignores
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+      # Un push fait avec GITHUB_TOKEN ne déclenche ni workflow ni build Pages : on le demande.
+      - name: Redéployer GitHub Pages
+        if: always() && steps.extraire.outputs.pousse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add -A
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Importation automatique du projet ZIP"
-            git push
+          type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null) || type=""
+          if [ "$type" = "legacy" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" >/dev/null \
+              && echo "Build Pages demandé." \
+              || echo "::warning::Impossible de relancer le build Pages."
+          elif [ "$type" = "workflow" ]; then
+            found=0
+            for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+              [ -f "$f" ] && grep -q "actions/deploy-pages" "$f" || continue
+              if gh workflow run "$(basename "$f")" --ref main; then
+                echo "Déploiement relancé : $f"; found=1
+              fi
+            done
+            [ "$found" = 1 ] || echo "::warning::Ajoute « workflow_dispatch: » à ton workflow Pages pour qu'il soit relancé."
+          else
+            echo "GitHub Pages non détecté : rien à relancer."
           fi
