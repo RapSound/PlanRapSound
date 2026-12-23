@@ -1,0 +1,43 @@
+
+name: Nettoyage complet du dépôt
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  nettoyage:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Supprimer tous les fichiers sauf les workflows
+        run: |
+          find . -mindepth 1 \
+            -maxdepth 1 \
+            ! -name '.github' \
+            -exec rm -rf {} +
+
+          find .github -mindepth 1 \
+            ! -path '.github/workflows' \
+            ! -path '.github/workflows/*' \
+            -exec rm -rf {} +
+
+          find .github/workflows \
+            -mindepth 1 \
+            -type d \
+            -prune \
+            -exec rm -rf {} +
+
+      - name: Enregistrer le nettoyage
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          git commit -m "Nettoyage complet du dépôt" || echo "Aucun changement"
+          git push
