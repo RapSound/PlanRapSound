@@ -1,43 +1,43 @@
+name: Nettoyer le dépôt
 
-name: Nettoyage complet du dépôt
-
+# Lancement manuel uniquement : ce workflow supprime tout
 on:
   workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Tapez SUPPRIMER pour confirmer'
+        required: true
 
 permissions:
   contents: write
 
-jobs:
-  nettoyage:
-    runs-on: ubuntu-latest
+concurrency:
+  group: dezipper
+  cancel-in-progress: false
 
+jobs:
+  nettoyer:
+    if: inputs.confirmation == 'SUPPRIMER'
+    runs-on: ubuntu-latest
     steps:
       - name: Récupérer le dépôt
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          ref: main
 
-      - name: Supprimer tous les fichiers sauf les workflows
+      - name: Tout supprimer sauf .github/workflows
         run: |
-          find . -mindepth 1 \
-            -maxdepth 1 \
-            ! -name '.github' \
-            -exec rm -rf {} +
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf -- {} +
+          find .github -mindepth 1 -maxdepth 1 ! -name workflows -exec rm -rf -- {} +
 
-          find .github -mindepth 1 \
-            ! -path '.github/workflows' \
-            ! -path '.github/workflows/*' \
-            -exec rm -rf {} +
-
-          find .github/workflows \
-            -mindepth 1 \
-            -type d \
-            -prune \
-            -exec rm -rf {} +
-
-      - name: Enregistrer le nettoyage
+      - name: Commit et push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add -A
-          git commit -m "Nettoyage complet du dépôt" || echo "Aucun changement"
-          git push
+          if git diff --cached --quiet; then
+            echo "Rien à supprimer."
+            exit 0
+          fi
+          git commit -m "Nettoyage du dépôt"
+          git push origin HEAD:main
