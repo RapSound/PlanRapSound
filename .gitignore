@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+*.log
+.DS_Store
+
+# Sauvegardes locales d'export (voir .github/workflows/pages.yml)
+data/*.json
+data/*.zip
+!data/README.md
